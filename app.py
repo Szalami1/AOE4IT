@@ -38,16 +38,45 @@ SMTP_USE_TLS = os.environ.get('SMTP_USE_TLS', 'true').lower() == 'true'
 MAIL_FROM = os.environ.get('MAIL_FROM', SMTP_USERNAME or 'no-reply@aoe4it.local').strip()
 RESET_TOKEN_MAX_AGE = int(os.environ.get('RESET_TOKEN_MAX_AGE', '3600'))
 
+def _can_use_directory(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / '.aoe4it-write-test'
+        probe.write_text('ok', encoding='utf-8')
+        probe.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
+
+
 def resolve_db_path() -> Path:
     configured = os.environ.get('DATABASE_PATH', '').strip()
     if configured:
         db_path = Path(configured)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         return db_path
+
     if APP_ENV == 'production' or os.environ.get('RENDER'):
-        data_root = Path(os.environ.get('RENDER_DISK_PATH', '/var/data'))
-        data_root.mkdir(parents=True, exist_ok=True)
-        return data_root / 'aoe4it.db'
+        candidates: list[Path] = []
+        render_disk_path = os.environ.get('RENDER_DISK_PATH', '').strip()
+        if render_disk_path:
+            candidates.append(Path(render_disk_path))
+
+        candidates.extend([
+            Path('/var/data'),
+            BASE_DIR / '.render_data',
+            Path(os.environ.get('TMPDIR', '/tmp')) / 'aoe4it',
+        ])
+
+        for data_root in candidates:
+            if _can_use_directory(data_root):
+                return data_root / 'aoe4it.db'
+
+        raise RuntimeError(
+            'Could not find a writable database directory. '
+            'Set DATABASE_PATH or RENDER_DISK_PATH to a writable location.'
+        )
+
     return BASE_DIR / 'aoe4it.db'
 
 DB_PATH = resolve_db_path()
@@ -179,7 +208,7 @@ def runtime_config_summary() -> dict:
     elif not DB_PATH.exists():
         warnings.append('Database file does not exist yet. It will be created on first successful startup.')
     if IS_RENDER and not os.environ.get('RENDER_DISK_PATH') and not os.environ.get('DATABASE_PATH'):
-        warnings.append('Render disk path is not explicitly set. The app will fall back to /var/data.')
+        warnings.append('Render disk path is not explicitly set. The app will use the first writable location from /var/data, the project .render_data folder, or /tmp.')
 
     return {
         'app_env': APP_ENV,
